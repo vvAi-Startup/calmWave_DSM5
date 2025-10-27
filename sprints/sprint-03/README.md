@@ -2,7 +2,7 @@
 
 ## Informações Gerais
 
-- **Período**: Semana 5-6 (Outubro/Novembro 2025)
+- **Período**: Semana 5-6 (Novembro 2025)
 - **Objetivo**: Integrar componentes e realizar testes abrangentes
 - **Status**: 📋 Planejado
 

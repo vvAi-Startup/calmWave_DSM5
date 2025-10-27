@@ -1,0 +1,472 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>CalmWave API - Exemplo de Streaming</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 800px;
+            margin: 0 auto;
+            padding: 20px;
+            background-color: #f5f5f5;
+        }
+        .container {
+            background: white;
+            padding: 30px;
+            border-radius: 10px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+        }
+        .status {
+            padding: 10px;
+            margin: 10px 0;
+            border-radius: 5px;
+            font-weight: bold;
+        }
+        .success { background-color: #d4edda; color: #155724; }
+        .error { background-color: #f8d7da; color: #721c24; }
+        .info { background-color: #d1ecf1; color: #0c5460; }
+        .warning { background-color: #fff3cd; color: #856404; }
+        button {
+            background-color: #007bff;
+            color: white;
+            border: none;
+            padding: 10px 20px;
+            border-radius: 5px;
+            cursor: pointer;
+            margin: 5px;
+        }
+        button:hover { background-color: #0056b3; }
+        button:disabled { background-color: #6c757d; cursor: not-allowed; }
+        .recording { background-color: #dc3545; }
+        .recording:hover { background-color: #c82333; }
+        input, textarea {
+            width: 100%;
+            padding: 8px;
+            margin: 5px 0;
+            border: 1px solid #ddd;
+            border-radius: 4px;
+        }
+        .log {
+            background-color: #f8f9fa;
+            border: 1px solid #dee2e6;
+            border-radius: 4px;
+            padding: 10px;
+            height: 200px;
+            overflow-y: auto;
+            font-family: monospace;
+            font-size: 12px;
+        }
+        .audio-controls {
+            display: flex;
+            gap: 10px;
+            align-items: center;
+            margin: 20px 0;
+        }
+        .progress {
+            width: 100%;
+            height: 20px;
+            background-color: #e9ecef;
+            border-radius: 10px;
+            overflow: hidden;
+        }
+        .progress-bar {
+            height: 100%;
+            background-color: #007bff;
+            width: 0%;
+            transition: width 0.3s ease;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>🎵 CalmWave API - Teste de Streaming com WebSocket</h1>
+        <p><strong>Instruções:</strong> Primeiro registre um usuário ou faça login, depois inicie a gravação para testar o streaming de áudio em tempo real.</p>
+        
+        <div id="status" class="status info">
+            Pronto para conectar
+        </div>
+
+        <h3>Configuração</h3>
+        <input type="text" id="apiUrl" placeholder="URL da API" value="http://localhost:5000">
+        <input type="text" id="email" placeholder="Email" value="teste@calmwave.com">
+        <input type="password" id="password" placeholder="Senha" value="teste123">
+        <input type="text" id="name" placeholder="Nome (para registro)" value="Usuário Teste">
+
+        <div class="audio-controls">
+            <button id="registerBtn" onclick="register()">Registrar</button>
+            <button id="connectBtn" onclick="connect()">Conectar</button>
+            <button id="startBtn" onclick="startRecording()" disabled>Iniciar Gravação</button>
+            <button id="stopBtn" onclick="stopRecording()" disabled>Parar Gravação</button>
+            <button id="disconnectBtn" onclick="disconnect()" disabled>Desconectar</button>
+        </div>
+
+        <div class="progress">
+            <div id="progressBar" class="progress-bar"></div>
+        </div>
+
+        <h3>Log de Eventos</h3>
+        <div id="log" class="log"></div>
+
+        <h3>Áudio Processado</h3>
+        <audio id="processedAudio" controls style="width: 100%;"></audio>
+    </div>
+
+    <script>
+        class CalmWaveClient {
+            constructor() {
+                this.apiUrl = '';
+                this.wsUrl = '';
+                this.token = null;
+                this.ws = null;
+                this.sessionId = null;
+                this.mediaRecorder = null;
+                this.isRecording = false;
+                this.chunkIndex = 0;
+                this.processedChunks = [];
+            }
+
+            log(message, type = 'info') {
+                const logDiv = document.getElementById('log');
+                const timestamp = new Date().toLocaleTimeString();
+                const logEntry = document.createElement('div');
+                logEntry.innerHTML = `[${timestamp}] ${message}`;
+                logEntry.style.color = type === 'error' ? '#dc3545' : 
+                                      type === 'success' ? '#28a745' : 
+                                      type === 'warning' ? '#ffc107' : '#6c757d';
+                logDiv.appendChild(logEntry);
+                logDiv.scrollTop = logDiv.scrollHeight;
+            }
+
+            updateStatus(message, type = 'info') {
+                const statusDiv = document.getElementById('status');
+                statusDiv.textContent = message;
+                statusDiv.className = `status ${type}`;
+            }
+
+            async login(email, password) {
+                try {
+                    const response = await fetch(`${this.apiUrl}/auth/login`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ email, password })
+                    });
+
+                    if (!response.ok) {
+                        throw new Error('Falha na autenticação');
+                    }
+
+                    const data = await response.json();
+                    this.token = data.token; // API retorna 'token', não 'access_token'
+                    this.log('Autenticação realizada com sucesso', 'success');
+                    return data;
+                } catch (error) {
+                    this.log(`Erro na autenticação: ${error.message}`, 'error');
+                    throw error;
+                }
+            }
+
+            async register(name, email, password) {
+                try {
+                    const response = await fetch(`${this.apiUrl}/auth/register`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ name, email, password })
+                    });
+
+                    if (!response.ok) {
+                        throw new Error('Falha no registro');
+                    }
+
+                    const data = await response.json();
+                    this.token = data.token;
+                    this.log('Registro realizado com sucesso', 'success');
+                    return data;
+                } catch (error) {
+                    this.log(`Erro no registro: ${error.message}`, 'error');
+                    throw error;
+                }
+            }
+
+            async startStreaming() {
+                try {
+                    const response = await fetch(`${this.apiUrl}/streaming/start-streaming`, {
+                        headers: { 'Authorization': `Bearer ${this.token}` }
+                    });
+
+                    if (!response.ok) {
+                        throw new Error('Falha ao iniciar sessão');
+                    }
+
+                    const data = await response.json();
+                    this.sessionId = data.session_id;
+                    this.log(`Sessão iniciada: ${this.sessionId}`, 'success');
+                    return data;
+                } catch (error) {
+                    this.log(`Erro ao iniciar sessão: ${error.message}`, 'error');
+                    throw error;
+                }
+            }
+
+            connectWebSocket() {
+                if (!this.sessionId || !this.token) {
+                    throw new Error('Sessão não iniciada ou token inválido');
+                }
+
+                this.ws = new WebSocket(
+                    `${this.wsUrl}/streaming/ws/${this.sessionId}?token=${this.token}`
+                );
+
+                this.ws.onopen = () => {
+                    this.log('WebSocket conectado', 'success');
+                    this.updateStatus('Conectado e pronto para gravar', 'success');
+                };
+
+                this.ws.onmessage = (event) => {
+                    const message = JSON.parse(event.data);
+                    this.handleMessage(message);
+                };
+
+                this.ws.onclose = () => {
+                    this.log('WebSocket desconectado', 'warning');
+                    this.updateStatus('Desconectado', 'warning');
+                };
+
+                this.ws.onerror = (error) => {
+                    this.log(`Erro no WebSocket: ${error}`, 'error');
+                    this.updateStatus('Erro na conexão', 'error');
+                };
+            }
+
+            handleMessage(message) {
+                switch (message.type) {
+                    case 'connection_established':
+                        this.log('Conexão estabelecida com sucesso', 'success');
+                        break;
+                        
+                    case 'chunk_received':
+                        this.log(`Chunk ${message.chunk_index} recebido`);
+                        break;
+                        
+                    case 'streaming_completed':
+                        this.log('Streaming finalizado', 'success');
+                        break;
+                        
+                    case 'processing_started':
+                        this.log('Processamento iniciado...', 'info');
+                        this.updateStatus('Processando áudio...', 'info');
+                        break;
+                        
+                    case 'processing_completed':
+                        this.log('Processamento concluído!', 'success');
+                        this.updateStatus('Áudio processado com sucesso!', 'success');
+                        break;
+                        
+                    case 'processed_chunk':
+                        this.handleProcessedChunk(message);
+                        break;
+                        
+                    case 'error':
+                        this.log(`Erro: ${message.message}`, 'error');
+                        this.updateStatus('Erro no processamento', 'error');
+                        break;
+                        
+                    default:
+                        this.log(`Mensagem desconhecida: ${message.type}`);
+                }
+            }
+
+            handleProcessedChunk(message) {
+                this.log(`Chunk processado ${message.chunk_index} recebido`);
+                
+                // Armazenar chunk processado
+                this.processedChunks[message.chunk_index] = message.chunk_data;
+                
+                // Atualizar progresso
+                const progress = (Object.keys(this.processedChunks).length / 10) * 100;
+                document.getElementById('progressBar').style.width = `${progress}%`;
+                
+                // Se todos os chunks foram recebidos, reproduzir áudio
+                if (Object.keys(this.processedChunks).length >= 10) {
+                    this.playProcessedAudio();
+                }
+            }
+
+            playProcessedAudio() {
+                try {
+                    // Combinar todos os chunks processados
+                    const sortedChunks = Object.keys(this.processedChunks)
+                        .sort((a, b) => parseInt(a) - parseInt(b))
+                        .map(key => this.processedChunks[key]);
+                    
+                    const combinedData = sortedChunks.join('');
+                    
+                    // Converter Base64 para Blob
+                    const binaryString = atob(combinedData);
+                    const bytes = new Uint8Array(binaryString.length);
+                    for (let i = 0; i < binaryString.length; i++) {
+                        bytes[i] = binaryString.charCodeAt(i);
+                    }
+                    
+                    const blob = new Blob([bytes], { type: 'audio/wav' });
+                    const audioUrl = URL.createObjectURL(blob);
+                    
+                    // Reproduzir áudio
+                    const audio = document.getElementById('processedAudio');
+                    audio.src = audioUrl;
+                    audio.play();
+                    
+                    this.log('Áudio processado reproduzido!', 'success');
+                } catch (error) {
+                    this.log(`Erro ao reproduzir áudio: ${error.message}`, 'error');
+                }
+            }
+
+            async startRecording() {
+                try {
+                    const stream = await navigator.mediaDevices.getUserMedia({ 
+                        audio: {
+                            sampleRate: 44100,
+                            channelCount: 1,
+                            echoCancellation: true,
+                            noiseSuppression: true
+                        }
+                    });
+
+                    this.mediaRecorder = new MediaRecorder(stream, {
+                        mimeType: 'audio/webm;codecs=opus'
+                    });
+
+                    this.mediaRecorder.ondataavailable = (event) => {
+                        if (event.data.size > 0) {
+                            this.sendAudioChunk(event.data);
+                        }
+                    };
+
+                    this.mediaRecorder.start(100); // Chunks de 100ms
+                    this.isRecording = true;
+                    this.log('Gravação iniciada', 'success');
+                    this.updateStatus('Gravando...', 'warning');
+                    
+                } catch (error) {
+                    this.log(`Erro ao iniciar gravação: ${error.message}`, 'error');
+                    throw error;
+                }
+            }
+
+            stopRecording() {
+                if (this.mediaRecorder && this.isRecording) {
+                    this.mediaRecorder.stop();
+                    this.isRecording = false;
+                    this.log('Gravação parada', 'info');
+                    
+                    // Finalizar streaming
+                    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+                        this.ws.send(JSON.stringify({ type: 'end_streaming' }));
+                    }
+                }
+            }
+
+            async sendAudioChunk(audioBlob) {
+                const arrayBuffer = await audioBlob.arrayBuffer();
+                const base64 = btoa(String.fromCharCode(...new Uint8Array(arrayBuffer)));
+                
+                const message = {
+                    type: 'audio_chunk',
+                    chunk_data: base64,
+                    chunk_index: this.chunkIndex++,
+                    sample_rate: 44100,
+                    channels: 1,
+                    bit_depth: 16
+                };
+
+                if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+                    this.ws.send(JSON.stringify(message));
+                }
+            }
+
+            disconnect() {
+                if (this.ws) {
+                    this.ws.close();
+                }
+                if (this.mediaRecorder && this.isRecording) {
+                    this.mediaRecorder.stop();
+                }
+                this.updateStatus('Desconectado', 'warning');
+            }
+        }
+
+        // Instância global do cliente
+        const client = new CalmWaveClient();
+
+        // Funções dos botões
+        async function register() {
+            try {
+                client.apiUrl = document.getElementById('apiUrl').value;
+                
+                const name = document.getElementById('name').value;
+                const email = document.getElementById('email').value;
+                const password = document.getElementById('password').value;
+                
+                await client.register(name, email, password);
+                await client.startStreaming();
+                client.connectWebSocket();
+                
+                // Atualizar botões
+                document.getElementById('registerBtn').disabled = true;
+                document.getElementById('connectBtn').disabled = true;
+                document.getElementById('startBtn').disabled = false;
+                document.getElementById('disconnectBtn').disabled = false;
+                
+            } catch (error) {
+                client.log(`Erro no registro: ${error.message}`, 'error');
+            }
+        }
+
+        async function connect() {
+            try {
+                client.apiUrl = document.getElementById('apiUrl').value;
+                client.wsUrl = client.apiUrl.replace('http', 'ws');
+                
+                const email = document.getElementById('email').value;
+                const password = document.getElementById('password').value;
+                
+                await client.login(email, password);
+                await client.startStreaming();
+                client.connectWebSocket();
+                
+                // Atualizar botões
+                document.getElementById('registerBtn').disabled = true;
+                document.getElementById('connectBtn').disabled = true;
+                document.getElementById('startBtn').disabled = false;
+                document.getElementById('disconnectBtn').disabled = false;
+                
+            } catch (error) {
+                client.log(`Erro na conexão: ${error.message}`, 'error');
+            }
+        }
+
+        function startRecording() {
+            client.startRecording();
+            document.getElementById('startBtn').disabled = true;
+            document.getElementById('stopBtn').disabled = false;
+        }
+
+        function stopRecording() {
+            client.stopRecording();
+            document.getElementById('startBtn').disabled = false;
+            document.getElementById('stopBtn').disabled = true;
+        }
+
+        function disconnect() {
+            client.disconnect();
+            document.getElementById('registerBtn').disabled = false;
+            document.getElementById('connectBtn').disabled = false;
+            document.getElementById('startBtn').disabled = true;
+            document.getElementById('stopBtn').disabled = true;
+            document.getElementById('disconnectBtn').disabled = true;
+        }
+    </script>
+</body>
+</html>
